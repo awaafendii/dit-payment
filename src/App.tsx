@@ -36,6 +36,19 @@ const FILIERES = [
 ];
 const FIL = (id) => FILIERES.find((f) => f.id === id);
 
+// ---- Moyens de paiement ----
+const METHODS = {
+  orange: { label: "Orange Money", short: "OM", color: "#ff7900", cat: "mobile" },
+  wave: { label: "Wave", short: "Wave", color: "#1dc4ff", cat: "mobile" },
+  paypal: { label: "PayPal", short: "PayPal", color: "#003087", cat: "paypal" },
+  mastercard: { label: "Mastercard", short: "MC", color: "#16213e", cat: "card" },
+  visa: { label: "Visa", short: "Visa", color: "#1a1f71", cat: "card" },
+};
+const methodLabel = (m) => METHODS[m]?.label || m;
+const methodShort = (m) => METHODS[m]?.short || m;
+const methodColor = (m) => METHODS[m]?.color || BRAND.dark;
+const methodCategory = (m) => METHODS[m]?.cat || "mobile";
+
 // ---- Comptes gestionnaires (démo) ----
 const MANAGERS = [
   { id: "GEST-001", pwd: "DIT@2026", name: "Abdou Khadre Ndiaye", role: "Gestionnaire de comptes" },
@@ -560,7 +573,7 @@ function EcheancierTable({ items }) {
                 <td className="px-3 py-2.5 font-semibold whitespace-nowrap" style={{ color: BRAND.dark }}>{it.label}</td>
                 <td className="px-3 py-2.5 whitespace-nowrap">{dshort(it.due)}</td>
                 <td className="px-3 py-2.5 whitespace-nowrap">{it.pay ? dshort(strip(it.pay.date)) : ""}</td>
-                <td className="px-3 py-2.5 whitespace-nowrap">{it.pay ? (it.pay.method === "orange" ? "OM" : "Wave") : ""}</td>
+                <td className="px-3 py-2.5 whitespace-nowrap">{it.pay ? methodShort(it.pay.method) : ""}</td>
                 <td className="px-3 py-2.5 font-semibold whitespace-nowrap">{fmt(it.allocated)}</td>
                 <td className="px-3 py-2.5 whitespace-nowrap">{fmt(it.remaining)}</td>
                 <td className="px-3 py-2.5">
@@ -582,10 +595,44 @@ function EcheancierTable({ items }) {
 }
 
 // ---------------- GATEWAY ----------------
+function MethodButton({ id, sub, active, onClick }) {
+  const m = METHODS[id];
+  return (
+    <button onClick={onClick} type="button"
+      className="rounded-2xl border-2 p-3 flex flex-col items-center gap-2 transition"
+      style={active ? { borderColor: m.color, background: m.color + "14" } : { borderColor: "#e4eeed" }}>
+      <div className="w-12 h-12 rounded-xl flex items-center justify-center font-black text-white text-[11px] text-center leading-tight px-1" style={{ background: m.color }}>
+        {sub}
+      </div>
+      <span className="text-xs font-bold text-center" style={{ color: BRAND.dark }}>{m.label}</span>
+    </button>
+  );
+}
+
+function formatCardNumber(v) {
+  return v.replace(/\D/g, "").slice(0, 16).replace(/(.{4})/g, "$1 ").trim();
+}
+function formatExpiry(v) {
+  const d = v.replace(/\D/g, "").slice(0, 4);
+  return d.length > 2 ? `${d.slice(0, 2)}/${d.slice(2)}` : d;
+}
+
 function Gateway({ me, item, sm, method, setMethod, confirm, back }) {
   const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
+  const [cardName, setCardName] = useState("");
+  const [cardNumber, setCardNumber] = useState("");
+  const [cardExpiry, setCardExpiry] = useState("");
+  const [cardCvv, setCardCvv] = useState("");
   const [amount, setAmount] = useState(item.remaining);
   const [amountErr, setAmountErr] = useState("");
+
+  const cat = methodCategory(method);
+  const inputValid =
+    cat === "mobile" ? phone.length >= 9 :
+    cat === "paypal" ? /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) :
+    cat === "card" ? cardNumber.replace(/\s/g, "").length === 16 && /^(0[1-9]|1[0-2])\/\d{2}$/.test(cardExpiry) && cardCvv.length === 3 && cardName.trim().length > 1 :
+    false;
 
   const setAmountSafe = (v) => {
     const n = Math.max(0, Math.round(Number(v) || 0));
@@ -644,41 +691,75 @@ function Gateway({ me, item, sm, method, setMethod, confirm, back }) {
             <div className="text-sm font-semibold px-4 py-3 rounded-xl mb-5" style={{ background: "#fdeeee", color: "#c0392b" }}>{amountErr}</div>
           )}
 
-          <div className="grid grid-cols-2 gap-3 mb-5">
-            <button onClick={() => setMethod("orange")}
-              className="rounded-2xl border-2 p-4 flex flex-col items-center gap-2 transition"
-              style={method === "orange" ? { borderColor: "#ff7900", background: "#fff4ec" } : { borderColor: "#e4eeed" }}>
-              <div className="w-14 h-14 rounded-xl flex items-center justify-center font-black text-white text-xs text-center leading-tight" style={{ background: "#ff7900" }}>
-                Orange<br />Money
-              </div>
-              <span className="text-sm font-bold" style={{ color: BRAND.dark }}>Orange Money</span>
-            </button>
-            <button onClick={() => setMethod("wave")}
-              className="rounded-2xl border-2 p-4 flex flex-col items-center gap-2 transition"
-              style={method === "wave" ? { borderColor: "#1dc4ff", background: "#ecf9ff" } : { borderColor: "#e4eeed" }}>
-              <div className="w-14 h-14 rounded-xl flex items-center justify-center font-black text-white text-lg" style={{ background: "#1dc4ff" }}>
-                Wave
-              </div>
-              <span className="text-sm font-bold" style={{ color: BRAND.dark }}>Wave</span>
-            </button>
+          <div className="grid grid-cols-3 gap-2.5 mb-5">
+            <MethodButton id="orange" sub={<>Orange<br />Money</>} active={method === "orange"} onClick={() => setMethod("orange")} />
+            <MethodButton id="wave" sub="Wave" active={method === "wave"} onClick={() => setMethod("wave")} />
+            <MethodButton id="paypal" sub="PayPal" active={method === "paypal"} onClick={() => setMethod("paypal")} />
+            <MethodButton id="mastercard" sub="MC" active={method === "mastercard"} onClick={() => setMethod("mastercard")} />
+            <MethodButton id="visa" sub="VISA" active={method === "visa"} onClick={() => setMethod("visa")} />
           </div>
 
           {method && (
             <div className="space-y-4">
-              <Field label={`Numéro ${method === "orange" ? "Orange Money" : "Wave"}`}>
-                <div className="flex items-center rounded-xl border overflow-hidden" style={{ borderColor: "#d6e3e3" }}>
-                  <span className="px-3 py-3 text-sm font-semibold bg-gray-50" style={{ color: BRAND.teal }}>+221</span>
-                  <input value={phone} onChange={(e) => setPhone(e.target.value.replace(/\D/g, "").slice(0, 9))}
-                    placeholder="77 123 45 67" className="flex-1 px-3 py-3 outline-none" />
-                </div>
-              </Field>
+              {cat === "mobile" && (
+                <Field label={`Numéro ${methodLabel(method)}`}>
+                  <div className="flex items-center rounded-xl border overflow-hidden" style={{ borderColor: "#d6e3e3" }}>
+                    <span className="px-3 py-3 text-sm font-semibold bg-gray-50" style={{ color: BRAND.teal }}>+221</span>
+                    <input value={phone} onChange={(e) => setPhone(e.target.value.replace(/\D/g, "").slice(0, 9))}
+                      placeholder="77 123 45 67" className="flex-1 px-3 py-3 outline-none" />
+                  </div>
+                </Field>
+              )}
+
+              {cat === "paypal" && (
+                <Field label="Adresse e-mail PayPal">
+                  <input type="email" value={email} onChange={(e) => setEmail(e.target.value)}
+                    placeholder="vous@exemple.com"
+                    className="w-full px-4 py-3 rounded-xl border outline-none focus:border-teal-500"
+                    style={{ borderColor: "#d6e3e3" }} />
+                </Field>
+              )}
+
+              {cat === "card" && (
+                <>
+                  <Field label="Nom sur la carte">
+                    <input value={cardName} onChange={(e) => setCardName(e.target.value)}
+                      placeholder="Ex : Fatou Diop"
+                      className="w-full px-4 py-3 rounded-xl border outline-none focus:border-teal-500"
+                      style={{ borderColor: "#d6e3e3" }} />
+                  </Field>
+                  <Field label="Numéro de carte">
+                    <input value={cardNumber} onChange={(e) => setCardNumber(formatCardNumber(e.target.value))}
+                      placeholder="1234 5678 9012 3456" inputMode="numeric"
+                      className="w-full px-4 py-3 rounded-xl border outline-none font-mono focus:border-teal-500"
+                      style={{ borderColor: "#d6e3e3" }} />
+                  </Field>
+                  <div className="grid grid-cols-2 gap-3">
+                    <Field label="Expiration (MM/AA)">
+                      <input value={cardExpiry} onChange={(e) => setCardExpiry(formatExpiry(e.target.value))}
+                        placeholder="12/28" inputMode="numeric"
+                        className="w-full px-4 py-3 rounded-xl border outline-none font-mono focus:border-teal-500"
+                        style={{ borderColor: "#d6e3e3" }} />
+                    </Field>
+                    <Field label="CVV">
+                      <input value={cardCvv} onChange={(e) => setCardCvv(e.target.value.replace(/\D/g, "").slice(0, 3))}
+                        placeholder="123" inputMode="numeric" type="password"
+                        className="w-full px-4 py-3 rounded-xl border outline-none font-mono focus:border-teal-500"
+                        style={{ borderColor: "#d6e3e3" }} />
+                    </Field>
+                  </div>
+                </>
+              )}
+
               <div className="rounded-xl p-3 text-xs text-gray-500 flex items-start gap-2" style={{ background: "#f4f8f8" }}>
                 <Shield size={14} className="mt-0.5 shrink-0" style={{ color: BRAND.accent }} />
-                Vous recevrez une notification {method === "orange" ? "Orange Money" : "Wave"} pour valider la transaction sur votre téléphone.
+                {cat === "mobile" && `Vous recevrez une notification ${methodLabel(method)} pour valider la transaction sur votre téléphone.`}
+                {cat === "paypal" && "Vous serez redirigé vers PayPal pour valider le paiement en toute sécurité."}
+                {cat === "card" && "Paiement sécurisé — vos coordonnées bancaires ne sont jamais stockées."}
               </div>
-              <button onClick={handleConfirm} disabled={phone.length < 9 || !amount || amount <= 0}
+              <button onClick={handleConfirm} disabled={!inputValid || !amount || amount <= 0}
                 className="w-full py-3.5 rounded-xl font-bold text-white flex items-center justify-center gap-2 transition disabled:opacity-40"
-                style={{ background: method === "orange" ? "#ff7900" : "#1dc4ff" }}>
+                style={{ background: methodColor(method) }}>
                 Payer {fmt(amount || 0)} FCFA <ChevronRight size={18} />
               </button>
             </div>
@@ -699,7 +780,7 @@ function Processing({ method }) {
           <div className="absolute inset-0 flex items-center justify-center"><CreditCard size={28} color={BRAND.accent} /></div>
         </div>
         <h2 className="text-lg font-bold" style={{ color: BRAND.dark }}>Traitement du paiement…</h2>
-        <p className="text-sm text-gray-500 mt-2">Validation en cours via {method === "orange" ? "Orange Money" : "Wave"}.<br />Veuillez patienter.</p>
+        <p className="text-sm text-gray-500 mt-2">Validation en cours via {methodLabel(method)}.<br />Veuillez patienter.</p>
       </div>
     </div>
   );
@@ -729,7 +810,7 @@ function Receipt({ txn, sm, onPDF, onBack }) {
           <Row label="Matricule" value={txn.student.matricule} mono />
           <Row label="Filière" value={FIL(txn.student.fid).label} />
           <Row label="Concerne" value={`${txn.item.label} (limite : ${dshort(txn.item.due)})`} />
-          <Row label="Mode de paiement" value={txn.method === "orange" ? "Orange Money" : "Wave"} />
+          <Row label="Mode de paiement" value={methodLabel(txn.method)} />
           <div className="border-t my-3" style={{ borderColor: "#eef4f3" }} />
           <div className="flex items-center justify-between py-2">
             <span className="font-semibold" style={{ color: BRAND.dark }}>Montant payé</span>
@@ -1022,7 +1103,7 @@ function StudentModal({ st, overlay, onClose }) {
                       <td className="px-3 py-2 font-semibold whitespace-nowrap" style={{ color: BRAND.dark }}>{it.label}</td>
                       <td className="px-3 py-2 whitespace-nowrap">{dshort(it.due)}</td>
                       <td className="px-3 py-2 whitespace-nowrap">{it.pay ? dshort(strip(it.pay.date)) : ""}</td>
-                      <td className="px-3 py-2 whitespace-nowrap">{it.pay ? (it.pay.method === "orange" ? "OM" : "Wave") : ""}</td>
+                      <td className="px-3 py-2 whitespace-nowrap">{it.pay ? methodShort(it.pay.method) : ""}</td>
                       <td className="px-3 py-2 whitespace-nowrap font-semibold">{fmt(it.allocated)}</td>
                       <td className="px-3 py-2 whitespace-nowrap">{fmt(it.remaining)}</td>
                       <td className="px-3 py-2 whitespace-nowrap font-bold" style={{ color: it.paid ? "#0e8f7e" : it.partial ? "#b06a00" : "#8a8a8a" }}>{it.etat === "OK" ? "OK" : it.etat === "PARTIEL" ? "PARTIEL" : "NON PAYÉ"}</td>
@@ -1072,7 +1153,7 @@ function openEcheancier(st, items, payment) {
       <td class="lft">${it.label}</td>
       <td>${dshort(it.due)}</td>
       <td>${it.pay ? dshort(strip(it.pay.date)) : ""}</td>
-      <td>${it.pay ? (it.pay.method === "orange" ? "OM" : "Wave") : ""}</td>
+      <td>${it.pay ? methodShort(it.pay.method) : ""}</td>
       <td>${fmt(it.allocated)}</td>
       <td>${fmt(it.remaining)}</td>
       <td class="${it.paid ? "" : "np"}">${it.etat === "OK" ? "OK" : it.etat === "PARTIEL" ? "PARTIEL" : "NON PAYE"}</td>
@@ -1084,7 +1165,7 @@ function openEcheancier(st, items, payment) {
       <div class="pb-title">✓ REÇU DE PAIEMENT — ${payment.item.label}</div>
       <div class="pb-grid">
         <span>Date : <b>${payment.date.toLocaleString("fr-FR")}</b></span>
-        <span>Mode : <b>${payment.method === "orange" ? "Orange Money" : "Wave"}</b></span>
+        <span>Mode : <b>${methodLabel(payment.method)}</b></span>
         <span>Référence : <b style="font-family:monospace">${payment.ref}</b></span>
         <span>Montant payé : <b>${fmt(payment.amount)} FCFA</b></span>
       </div>
