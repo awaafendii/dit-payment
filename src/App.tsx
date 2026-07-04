@@ -41,7 +41,7 @@ const METHODS = {
   orange: { label: "Orange Money", short: "OM", color: "#ff7900", cat: "mobile" },
   wave: { label: "Wave", short: "Wave", color: "#1dc4ff", cat: "mobile" },
   paypal: { label: "PayPal", short: "PayPal", color: "#003087", cat: "paypal" },
-  mastercard: { label: "Mastercard", short: "MC", color: "#16213e", cat: "card" },
+  mastercard: { label: "Mastercard", short: "MC", color: "#EB001B", cat: "card" },
   visa: { label: "Visa", short: "Visa", color: "#1a1f71", cat: "card" },
 };
 const methodLabel = (m) => METHODS[m]?.label || m;
@@ -595,15 +595,41 @@ function EcheancierTable({ items }) {
 }
 
 // ---------------- GATEWAY ----------------
+function VisaBadge() {
+  return (
+    <svg viewBox="0 0 48 48" className="w-12 h-12 rounded-xl" xmlns="http://www.w3.org/2000/svg">
+      <rect width="48" height="48" rx="9" fill="#142788" />
+      <text x="24" y="30" textAnchor="middle" fontFamily="Arial, Helvetica, sans-serif" fontStyle="italic" fontWeight="900" fontSize="16" fill="#ffffff" letterSpacing="-0.5">VISA</text>
+    </svg>
+  );
+}
+
+function MastercardBadge() {
+  return (
+    <svg viewBox="0 0 48 48" className="w-12 h-12 rounded-xl" xmlns="http://www.w3.org/2000/svg">
+      <rect width="48" height="48" rx="9" fill="#ffffff" />
+      <circle cx="19" cy="24" r="12" fill="#EB001B" />
+      <circle cx="29" cy="24" r="12" fill="#F79E1B" />
+      <path d="M24 14.8a12 12 0 0 1 0 18.4 12 12 0 0 1 0-18.4z" fill="#FF5F00" />
+    </svg>
+  );
+}
+
 function MethodButton({ id, sub, active, onClick }) {
   const m = METHODS[id];
   return (
     <button onClick={onClick} type="button"
       className="rounded-2xl border-2 p-3 flex flex-col items-center gap-2 transition"
       style={active ? { borderColor: m.color, background: m.color + "14" } : { borderColor: "#e4eeed" }}>
-      <div className="w-12 h-12 rounded-xl flex items-center justify-center font-black text-white text-[11px] text-center leading-tight px-1" style={{ background: m.color }}>
-        {sub}
-      </div>
+      {id === "visa" ? (
+        <VisaBadge />
+      ) : id === "mastercard" ? (
+        <MastercardBadge />
+      ) : (
+        <div className="w-12 h-12 rounded-xl flex items-center justify-center font-black text-white text-[11px] text-center leading-tight px-1" style={{ background: m.color }}>
+          {sub}
+        </div>
+      )}
       <span className="text-xs font-bold text-center" style={{ color: BRAND.dark }}>{m.label}</span>
     </button>
   );
