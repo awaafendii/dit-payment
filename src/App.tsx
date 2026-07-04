@@ -78,6 +78,7 @@ const DIST: [string, number][] = [["m1ia", 30], ["m2ia", 28], ["m1fd", 30], ["m2
 function genStudents() {
   const rng = mulberry32(31337);
   const used = new Set();
+  const usedMatricules = new Set();
   const out = [];
   let seq = 1;
   const today0 = strip(new Date());
@@ -94,7 +95,12 @@ function genStudents() {
         t++;
       } while (used.has(name) && t < 12);
       used.add(name);
-      const matricule = `DIT25-${String(seq).padStart(4, "0")}`;
+      // NE = identifiant établissement, 25 = année de début de formation, reste = aléatoire
+      let matricule;
+      do {
+        matricule = `NE25${String((rng() * 1e5) | 0).padStart(5, "0")}`;
+      } while (usedMatricules.has(matricule));
+      usedMatricules.add(matricule);
       const pin = String((rng() * 1e6) | 0).padStart(6, "0");
       const r = rng();
       const paid = r < 0.05 ? 11 : r < 0.15 ? 10 : r < 0.45 ? 9 : r < 0.7 ? 8 : r < 0.83 ? 7 : r < 0.91 ? 6 : r < 0.96 ? 5 : r < 0.99 ? 4 : 3;
@@ -118,31 +124,73 @@ function genStudents() {
 }
 const STUDENTS = genStudents();
 
-// paid items for a student = generated history + live payments (overlay)
+// Paiements (historique généré + versements libres saisis en direct) répartis dans l'ordre
+// sur les échéances : un versement peut solder une échéance, la compléter partiellement,
+// ou déborder en avance sur les échéances suivantes.
 function computeItems(st, overlay) {
   const f = FIL(st.fid);
-  const extra = (overlay[st.matricule] || []).map((e) => ({ date: new Date(e.date), method: e.method, ref: e.ref }));
-  const all = [...st.pays, ...extra];
+  const historyEvents = st.pays.map((p, i) => ({
+    date: p.date,
+    method: p.method,
+    ref: p.ref,
+    amount: SCHEDULE[i].insc ? INSCRIPTION : f.monthly,
+  }));
+  const liveEvents = (overlay[st.matricule] || []).map((e) => ({
+    date: new Date(e.date),
+    method: e.method,
+    ref: e.ref,
+    amount: e.amount,
+  }));
+  const events = [...historyEvents, ...liveEvents];
   const today0 = strip(new Date());
+
+  let ei = 0;
+  let evLeft = events.length ? events[0].amount : 0;
+
   return SCHEDULE.map((s, i) => {
     const amount = s.insc ? INSCRIPTION : f.monthly;
-    const p = all[i];
-    if (p) {
-      const d = ddiff(s.due, p.date);
-      return { ...s, i, amount, paid: true, pay: p, etat: "OK", delai: d >= 0 ? (d === 0 ? "Retard de 0j" : `Avance de ${d}j`) : `Retard de ${-d}j` };
+    let need = amount;
+    let allocated = 0;
+    let pay = null;
+    while (need > 0 && ei < events.length) {
+      const take = Math.min(need, evLeft);
+      if (take > 0) {
+        allocated += take;
+        need -= take;
+        evLeft -= take;
+        pay = events[ei];
+      }
+      if (evLeft <= 0) {
+        ei++;
+        evLeft = ei < events.length ? events[ei].amount : 0;
+      } else {
+        break;
+      }
     }
+    const remaining = amount - allocated;
+    const paid = remaining <= 0;
+    const partial = allocated > 0 && !paid;
+    const etat = paid ? "OK" : partial ? "PARTIEL" : "NON PAYE";
     const r = ddiff(s.due, today0);
-    return { ...s, i, amount, paid: false, pay: null, etat: "NON PAYE", late: r < 0, delai: r >= 0 ? `Reste ${r}j` : `Retard de ${-r}j` };
+    const late = !paid && r < 0;
+    let delai;
+    if (paid) {
+      const d = ddiff(s.due, pay.date);
+      delai = d >= 0 ? (d === 0 ? "Retard de 0j" : `Avance de ${d}j`) : `Retard de ${-d}j`;
+    } else {
+      delai = r >= 0 ? `Reste ${r}j` : `Retard de ${-r}j`;
+    }
+    return { ...s, i, amount, allocated, remaining, paid, partial, pay, etat, late, delai };
   });
 }
 
 function summary(st, overlay) {
   const f = FIL(st.fid);
-  const n = st.pays.length + (overlay[st.matricule] || []).length;
-  const paidAmt = n === 0 ? 0 : INSCRIPTION + (n - 1) * f.monthly;
-  const today0 = strip(new Date());
-  const next = n < 11 ? SCHEDULE[n] : null;
-  const lateDays = next ? Math.max(0, -ddiff(next.due, today0)) : 0;
+  const items = computeItems(st, overlay);
+  const paidAmt = items.reduce((sum, it) => sum + it.allocated, 0);
+  const n = items.filter((it) => it.paid).length;
+  const next = items.find((it) => !it.paid) || null;
+  const lateDays = next && next.late ? Math.max(0, -ddiff(next.due, strip(new Date()))) : 0;
   return { n, paidAmt, rest: f.annual - paidAmt, f, next, late: lateDays > 0, lateDays, done: n >= 11 };
 }
 
@@ -230,12 +278,12 @@ export default function App() {
   const nextItem = items.find((it) => !it.paid);
   const sm = me ? summary(me, overlay) : null;
 
-  const confirmPayment = () => {
+  const confirmPayment = (amount) => {
     setStep("processing");
     setTimeout(() => {
       const ref = "DIT-" + Date.now().toString(36).toUpperCase() + "-" + Math.floor(Math.random() * 900 + 100);
-      const t = { ref, date: new Date(), item: nextItem, amount: nextItem.amount, method, student: me };
-      const entry = { date: t.date.toISOString(), method, ref };
+      const t = { ref, date: new Date(), item: nextItem, amount, method, student: me };
+      const entry = { date: t.date.toISOString(), method, ref, amount };
       const next = { ...overlay, [me.matricule]: [...(overlay[me.matricule] || []), entry] };
       setOverlay(next);
       persist(next);
@@ -284,12 +332,12 @@ export default function App() {
             onDownload={() => openEcheancier(me, items, null)} />
         )}
         {role === "student" && step === "gateway" && me && nextItem && (
-          <Gateway me={me} item={nextItem} method={method} setMethod={setMethod}
+          <Gateway me={me} item={nextItem} sm={sm} method={method} setMethod={setMethod}
             confirm={confirmPayment} back={() => setStep("dashboard")} />
         )}
         {role === "student" && step === "processing" && <Processing method={method} />}
         {role === "student" && step === "receipt" && txn && (
-          <Receipt txn={txn} onPDF={() => openEcheancier(me, items, txn)} onBack={() => setStep("dashboard")} />
+          <Receipt txn={txn} sm={sm} onPDF={() => openEcheancier(me, items, txn)} onBack={() => setStep("dashboard")} />
         )}
         {role === "manager" && step === "admin" && manager && (
           <Admin manager={manager} overlay={overlay}
@@ -367,7 +415,7 @@ function Login({ onStudent, onManager }) {
             <>
               <Field label="Matricule étudiant">
                 <input value={matricule} onChange={(e) => setMatricule(e.target.value)}
-                  placeholder="Ex : DIT25-0042"
+                  placeholder="Ex : NE2509432"
                   className="w-full px-4 py-3 rounded-xl border outline-none transition focus:border-teal-500 font-mono"
                   style={{ borderColor: "#d6e3e3" }} />
               </Field>
@@ -464,9 +512,14 @@ function Dashboard({ me, items, sm, nextItem, onPay, onDownload }) {
                 <div className="font-bold" style={{ color: BRAND.dark }}>{nextItem.label}</div>
                 <div className="text-xs text-gray-500">Date limite : {dshort(nextItem.due)} · <span className={nextItem.late ? "text-red-500 font-bold" : ""}>{nextItem.delai}</span></div>
                 <div className="text-xl font-black mt-1" style={{ color: BRAND.dark }}>{fmt(nextItem.amount)} <span className="text-sm">FCFA</span></div>
+                {nextItem.partial && (
+                  <div className="text-xs mt-1" style={{ color: BRAND.teal }}>
+                    Déjà versé : <b>{fmt(nextItem.allocated)} FCFA</b> · Reste : <b>{fmt(nextItem.remaining)} FCFA</b>
+                  </div>
+                )}
               </div>
               <button onClick={onPay} className="w-full py-3 rounded-xl font-bold text-white flex items-center justify-center gap-2 mt-auto" style={{ background: BRAND.accent }}>
-                Payer maintenant <ChevronRight size={18} />
+                {nextItem.partial ? "Compléter le paiement" : "Payer maintenant"} <ChevronRight size={18} />
               </button>
             </>
           ) : (
@@ -506,14 +559,14 @@ function EcheancierTable({ items }) {
               <tr key={it.i} className="border-t" style={{ borderColor: "#eef4f3", background: it.paid ? "white" : "#fbfdfd" }}>
                 <td className="px-3 py-2.5 font-semibold whitespace-nowrap" style={{ color: BRAND.dark }}>{it.label}</td>
                 <td className="px-3 py-2.5 whitespace-nowrap">{dshort(it.due)}</td>
-                <td className="px-3 py-2.5 whitespace-nowrap">{it.paid ? dshort(strip(it.pay.date)) : ""}</td>
-                <td className="px-3 py-2.5 whitespace-nowrap">{it.paid ? (it.pay.method === "orange" ? "OM" : "Wave") : ""}</td>
-                <td className="px-3 py-2.5 font-semibold whitespace-nowrap">{it.paid ? fmt(it.amount) : "0"}</td>
-                <td className="px-3 py-2.5 whitespace-nowrap">{it.paid ? "0" : fmt(it.amount)}</td>
+                <td className="px-3 py-2.5 whitespace-nowrap">{it.pay ? dshort(strip(it.pay.date)) : ""}</td>
+                <td className="px-3 py-2.5 whitespace-nowrap">{it.pay ? (it.pay.method === "orange" ? "OM" : "Wave") : ""}</td>
+                <td className="px-3 py-2.5 font-semibold whitespace-nowrap">{fmt(it.allocated)}</td>
+                <td className="px-3 py-2.5 whitespace-nowrap">{fmt(it.remaining)}</td>
                 <td className="px-3 py-2.5">
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap"
-                    style={it.paid ? { background: "#e3f8f4", color: "#0e8f7e" } : { background: "#f0f0f0", color: "#8a8a8a" }}>
-                    {it.paid ? "OK" : "NON PAYÉ"}
+                    style={it.paid ? { background: "#e3f8f4", color: "#0e8f7e" } : it.partial ? { background: "#fff4e0", color: "#b06a00" } : { background: "#f0f0f0", color: "#8a8a8a" }}>
+                    {it.etat === "OK" ? "OK" : it.etat === "PARTIEL" ? "PARTIEL" : "NON PAYÉ"}
                   </span>
                 </td>
                 <td className="px-3 py-2.5 whitespace-nowrap font-medium" style={{ color: !it.paid && it.late ? "#c0392b" : it.paid && it.delai.startsWith("Avance") ? "#0e8f7e" : "#5a7a78" }}>
@@ -529,8 +582,23 @@ function EcheancierTable({ items }) {
 }
 
 // ---------------- GATEWAY ----------------
-function Gateway({ me, item, method, setMethod, confirm, back }) {
+function Gateway({ me, item, sm, method, setMethod, confirm, back }) {
   const [phone, setPhone] = useState("");
+  const [amount, setAmount] = useState(item.remaining);
+  const [amountErr, setAmountErr] = useState("");
+
+  const setAmountSafe = (v) => {
+    const n = Math.max(0, Math.round(Number(v) || 0));
+    setAmount(n);
+    setAmountErr("");
+  };
+
+  const handleConfirm = () => {
+    if (!amount || amount <= 0) { setAmountErr("Le montant doit être supérieur à 0."); return; }
+    if (amount > sm.rest) { setAmountErr(`Le montant ne peut pas dépasser le solde restant (${fmt(sm.rest)} FCFA).`); return; }
+    confirm(amount);
+  };
+
   return (
     <div className="max-w-lg mx-auto">
       <button onClick={back} className="flex items-center gap-1.5 text-sm font-semibold mb-4" style={{ color: BRAND.teal }}>
@@ -542,10 +610,39 @@ function Gateway({ me, item, method, setMethod, confirm, back }) {
           <p className="text-white/70 text-sm mt-1">{me.name} · {FIL(me.fid).label} · {item.label}</p>
         </div>
         <div className="p-7">
-          <div className="text-center mb-6">
+          <div className="text-center mb-5">
             <div className="text-sm text-gray-500">{item.label} — échéance du {dshort(item.due)}</div>
-            <div className="text-3xl font-black" style={{ color: BRAND.dark }}>{fmt(item.amount)} <span className="text-base">FCFA</span></div>
+            {item.partial && (
+              <div className="text-xs mt-1" style={{ color: BRAND.teal }}>
+                Déjà versé sur cette échéance : <b>{fmt(item.allocated)} FCFA</b> · Reste : <b>{fmt(item.remaining)} FCFA</b>
+              </div>
+            )}
           </div>
+
+          <Field label="Montant à payer (FCFA)">
+            <input type="number" min={1} max={sm.rest} value={amount || ""}
+              onChange={(e) => setAmountSafe(e.target.value)}
+              className="w-full px-4 py-3 rounded-xl border outline-none font-mono text-lg font-bold"
+              style={{ borderColor: "#d6e3e3", color: BRAND.dark }} />
+          </Field>
+          <div className="flex gap-2 mb-2">
+            <button onClick={() => setAmountSafe(item.remaining)}
+              className="flex-1 py-2 rounded-lg text-xs font-bold border-2 transition"
+              style={{ color: BRAND.teal, borderColor: "#d6e3e3" }}>
+              Échéance en cours ({fmt(item.remaining)} F)
+            </button>
+            <button onClick={() => setAmountSafe(sm.rest)}
+              className="flex-1 py-2 rounded-lg text-xs font-bold border-2 transition"
+              style={{ color: BRAND.teal, borderColor: "#d6e3e3" }}>
+              Solde total ({fmt(sm.rest)} F)
+            </button>
+          </div>
+          <p className="text-xs text-gray-400 mb-5">
+            Vous pouvez aussi saisir librement un autre montant : une partie de la mensualité, ou une avance couvrant plusieurs échéances.
+          </p>
+          {amountErr && (
+            <div className="text-sm font-semibold px-4 py-3 rounded-xl mb-5" style={{ background: "#fdeeee", color: "#c0392b" }}>{amountErr}</div>
+          )}
 
           <div className="grid grid-cols-2 gap-3 mb-5">
             <button onClick={() => setMethod("orange")}
@@ -579,10 +676,10 @@ function Gateway({ me, item, method, setMethod, confirm, back }) {
                 <Shield size={14} className="mt-0.5 shrink-0" style={{ color: BRAND.accent }} />
                 Vous recevrez une notification {method === "orange" ? "Orange Money" : "Wave"} pour valider la transaction sur votre téléphone.
               </div>
-              <button onClick={confirm} disabled={phone.length < 9}
+              <button onClick={handleConfirm} disabled={phone.length < 9 || !amount || amount <= 0}
                 className="w-full py-3.5 rounded-xl font-bold text-white flex items-center justify-center gap-2 transition disabled:opacity-40"
                 style={{ background: method === "orange" ? "#ff7900" : "#1dc4ff" }}>
-                Payer {fmt(item.amount)} FCFA <ChevronRight size={18} />
+                Payer {fmt(amount || 0)} FCFA <ChevronRight size={18} />
               </button>
             </div>
           )}
@@ -609,7 +706,7 @@ function Processing({ method }) {
 }
 
 // ---------------- RECEIPT ----------------
-function Receipt({ txn, onPDF, onBack }) {
+function Receipt({ txn, sm, onPDF, onBack }) {
   return (
     <div className="max-w-lg mx-auto">
       <div className="text-center mb-6">
@@ -631,12 +728,18 @@ function Receipt({ txn, onPDF, onBack }) {
           <Row label="Étudiant" value={txn.student.name} />
           <Row label="Matricule" value={txn.student.matricule} mono />
           <Row label="Filière" value={FIL(txn.student.fid).label} />
-          <Row label="Échéance réglée" value={`${txn.item.label} (limite : ${dshort(txn.item.due)})`} />
+          <Row label="Concerne" value={`${txn.item.label} (limite : ${dshort(txn.item.due)})`} />
           <Row label="Mode de paiement" value={txn.method === "orange" ? "Orange Money" : "Wave"} />
           <div className="border-t my-3" style={{ borderColor: "#eef4f3" }} />
           <div className="flex items-center justify-between py-2">
             <span className="font-semibold" style={{ color: BRAND.dark }}>Montant payé</span>
             <span className="text-xl font-black" style={{ color: BRAND.accent }}>{fmt(txn.amount)} FCFA</span>
+          </div>
+          <div className="flex items-center justify-between py-1">
+            <span className="text-sm text-gray-500">Solde restant après ce paiement</span>
+            <span className="text-sm font-bold" style={{ color: sm.rest > 0 ? BRAND.node3 : BRAND.accent }}>
+              {sm.rest > 0 ? `${fmt(sm.rest)} FCFA` : "Soldé ✅"}
+            </span>
           </div>
         </div>
       </div>
@@ -918,12 +1021,12 @@ function StudentModal({ st, overlay, onClose }) {
                     <tr key={it.i} className="border-t" style={{ borderColor: "#eef4f3" }}>
                       <td className="px-3 py-2 font-semibold whitespace-nowrap" style={{ color: BRAND.dark }}>{it.label}</td>
                       <td className="px-3 py-2 whitespace-nowrap">{dshort(it.due)}</td>
-                      <td className="px-3 py-2 whitespace-nowrap">{it.paid ? dshort(strip(it.pay.date)) : ""}</td>
-                      <td className="px-3 py-2 whitespace-nowrap">{it.paid ? (it.pay.method === "orange" ? "OM" : "Wave") : ""}</td>
-                      <td className="px-3 py-2 whitespace-nowrap font-semibold">{it.paid ? fmt(it.amount) : "0"}</td>
-                      <td className="px-3 py-2 whitespace-nowrap">{it.paid ? "0" : fmt(it.amount)}</td>
-                      <td className="px-3 py-2 whitespace-nowrap font-bold" style={{ color: it.paid ? "#0e8f7e" : "#8a8a8a" }}>{it.paid ? "OK" : "NON PAYÉ"}</td>
-                      <td className="px-3 py-2 whitespace-nowrap" style={{ color: !it.paid && (it as any).late ? "#c0392b" : "#5a7a78" }}>{it.delai}</td>
+                      <td className="px-3 py-2 whitespace-nowrap">{it.pay ? dshort(strip(it.pay.date)) : ""}</td>
+                      <td className="px-3 py-2 whitespace-nowrap">{it.pay ? (it.pay.method === "orange" ? "OM" : "Wave") : ""}</td>
+                      <td className="px-3 py-2 whitespace-nowrap font-semibold">{fmt(it.allocated)}</td>
+                      <td className="px-3 py-2 whitespace-nowrap">{fmt(it.remaining)}</td>
+                      <td className="px-3 py-2 whitespace-nowrap font-bold" style={{ color: it.paid ? "#0e8f7e" : it.partial ? "#b06a00" : "#8a8a8a" }}>{it.etat === "OK" ? "OK" : it.etat === "PARTIEL" ? "PARTIEL" : "NON PAYÉ"}</td>
+                      <td className="px-3 py-2 whitespace-nowrap" style={{ color: !it.paid && it.late ? "#c0392b" : "#5a7a78" }}>{it.delai}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -961,18 +1064,18 @@ function openEcheancier(st, items, payment) {
   const today = new Date();
   const dateLong = today.toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" });
   const dateCap = dateLong.replace(/ ([a-zû]+) /, (m, mo) => ` ${mo[0].toUpperCase()}${mo.slice(1)} `);
-  const totalPaid = items.filter((i) => i.paid).reduce((s, i) => s + i.amount, 0);
+  const totalPaid = items.reduce((s, i) => s + i.allocated, 0);
   const rest = f.annual - totalPaid;
 
   const rows = items.map((it) => `
     <tr>
       <td class="lft">${it.label}</td>
       <td>${dshort(it.due)}</td>
-      <td>${it.paid ? dshort(strip(it.pay.date)) : ""}</td>
-      <td>${it.paid ? (it.pay.method === "orange" ? "OM" : "Wave") : ""}</td>
-      <td>${it.paid ? fmt(it.amount) : "0"}</td>
-      <td>${it.paid ? "0" : fmt(it.amount)}</td>
-      <td class="${it.paid ? "" : "np"}">${it.paid ? "OK" : "NON PAYE"}</td>
+      <td>${it.pay ? dshort(strip(it.pay.date)) : ""}</td>
+      <td>${it.pay ? (it.pay.method === "orange" ? "OM" : "Wave") : ""}</td>
+      <td>${fmt(it.allocated)}</td>
+      <td>${fmt(it.remaining)}</td>
+      <td class="${it.paid ? "" : "np"}">${it.etat === "OK" ? "OK" : it.etat === "PARTIEL" ? "PARTIEL" : "NON PAYE"}</td>
       <td>${it.delai}</td>
     </tr>`).join("");
 
